@@ -220,3 +220,32 @@ def test_groups_ports_by_reported_rate():
     assert groups["20000"]["ratio"] == 1.0 and groups["20000"]["implied_rate"] == 20000
     assert groups["160000"]["ratio"] == 8.0 and groups["160000"]["implied_rate"] == 20000
     assert cmp["worst_ports"][0]["ifindex"] == "6" and cmp["worst_ports"][0]["ratio"] == 8.0
+
+
+def test_unknown_macs_on_vlanless_samples_via_agent_vlan():
+    """VLAN-less samples whose MACs cannot place them get the agent's tag, as in the handler;
+    an unknown MAC is only visible then."""
+    lines = [
+        flow(agent="172.17.138.2", inp=7, src="0000000000ff", vlan=0),  # sender not in IXP Manager
+        flow(agent="172.17.138.2", dst="0000000000ee", vlan=0),  # receiver not in IXP Manager
+        flow(agent="172.17.140.4", src="0000000000dd", vlan=0),  # agent with no configured tag
+    ]
+    assert run(lines)["unknown_macs"] == []
+    a = sa.Audit(sa.MacTable(MACS), core_threshold=3, agent_vlans=[("172.17.", "999"), ("172.17.138.", "100")])
+    for ln in lines:
+        a.feed(ln)
+    u = {x["mac"]: x for x in a.report(60.0, top=10)["unknown_macs"]}
+    assert set(u) == {"0000000000ff", "0000000000ee"}  # longest prefix wins; tag 999 has no MACs
+    assert u["0000000000ff"]["reason"] == "src_unknown" and u["0000000000ff"]["vlan"] == "100"
+    assert u["0000000000ff"]["seen_on"] == ["172.17.138.2 port 7"]
+    assert u["0000000000ee"]["reason"] == "dst_unknown"
+
+
+def test_cli_agent_vlan(tmp_path, capsys):
+    lines = tmp_path / "l.txt"
+    lines.write_text(flow(agent="172.17.138.2", src="0000000000ff", vlan=0))
+    macs = tmp_path / "m.json"
+    macs.write_text(json.dumps(MACS))
+    assert sa.main(["--lines", str(lines), "--macs", str(macs), "--agent-vlan", "172.17.138.=100", "--json"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [x["mac"] for x in out["audit"]["unknown_macs"]] == ["0000000000ff"]

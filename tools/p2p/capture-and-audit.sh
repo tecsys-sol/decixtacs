@@ -73,6 +73,9 @@ curl -fsS --max-time 30 -H "X-IXP-Manager-API-Key: $API_KEY" "${API_URL%/}/sflow
     || { echo "could not fetch ${API_URL%/}/sflow-db-mapper/$ENDPOINT - the handler cannot either" >&2; exit 1; }
 
 echo "MAC table: $ENDPOINT ($(wc -c <"$OUT/macs.json") bytes); samples: $(grep -c '^FLOW' "$OUT/sflow.lines" || true)" >&2
+# the running handler's --agent-vlan settings, so the audit places samples as it does
+AGENT_VLAN=${AGENT_VLAN-$(systemctl cat sflow-to-rrd-handler 2>/dev/null | grep -oE -- '--agent-vlan [^ \\]+' | tr '\n' ' ')}
+[ -n "$AGENT_VLAN" ] && echo "agent VLANs (from the handler): $AGENT_VLAN" >&2
 python3 "$HERE/sflow-audit.py" --lines "$OUT/sflow.lines" --full "$OUT/sflow.full" \
-    --macs "$OUT/macs.json" --seconds "$SECONDS_TO_CAPTURE" $JSON
+    --macs "$OUT/macs.json" --seconds "$SECONDS_TO_CAPTURE" $AGENT_VLAN $JSON
 echo "raw files kept in $OUT (delete when done: the pcap holds traffic headers)" >&2

@@ -139,8 +139,10 @@ def classify(table: MacTable, eth: str, tag: str, src: str, dst: str) -> Tuple[s
 
 
 class Audit:
-    def __init__(self, table: MacTable, core_threshold: int):
+    def __init__(self, table: MacTable, core_threshold: int, agent_vlans: Optional[List[Tuple[str, str]]] = None):
         self.t = table
+        # the improved handler's --agent-vlan PREFIX=TAG, longest prefix first
+        self.agent_vlans = sorted(agent_vlans or [], key=lambda pt: -len(pt[0]))
         self.core_threshold = core_threshold
         self.samples = 0
         self.bad_lines = 0
@@ -191,15 +193,16 @@ class Audit:
             t = self.t.tag_by_mac(src, dst)
             if t and classify(self.t, eth, t, src, dst)[0] == "accepted":
                 self.by_mac_bytes += est
+            # as the improved handler: by MAC, else the tag configured for the agent's range.
+            # A MAC IXP Manager lacks only shows up once the sample has a tag.
+            placed = t or self.agent_tag(agent)
+            if placed:
+                r2 = classify(self.t, eth, placed, src, dst)[0]
+                if r2 in ("src_unknown", "dst_unknown"):
+                    self._unknown(r2, placed, src, dst, est, agent, inport)
 
         if reason in ("src_unknown", "dst_unknown"):
-            mac = src if reason == "src_unknown" else dst
-            key = (reason, tag, mac)
-            u = self.unknown.setdefault(key, {"samples": 0, "bytes": 0, "where": Counter()})
-            u["samples"] += 1
-            u["bytes"] += est
-            if reason == "src_unknown":
-                u["where"][f"{agent} port {inport}"] += 1
+            self._unknown(reason, tag, src, dst, est, agent, inport)
         if s and reason in ("accepted", "dst_unknown", "dst_group"):
             ps = self.port_src[(agent, inport)][s]
             ps[0] += 1
@@ -207,6 +210,20 @@ class Audit:
         if reason == "accepted":
             self.pair_samples[(s, d)] += 1
             self.pair_bytes[(s, d)] += est
+
+    def agent_tag(self, agent: str) -> Optional[str]:
+        for prefix, tag in self.agent_vlans:
+            if agent.startswith(prefix):
+                return tag
+        return None
+
+    def _unknown(self, reason: str, tag: str, src: str, dst: str, est: int, agent: str, inport: str) -> None:
+        mac = src if reason == "src_unknown" else dst
+        u = self.unknown.setdefault((reason, tag, mac), {"samples": 0, "bytes": 0, "where": Counter()})
+        u["samples"] += 1
+        u["bytes"] += est
+        if reason == "src_unknown":
+            u["where"][f"{agent} port {inport}"] += 1
 
     # --- derived views ------------------------------------------------------------------
 
@@ -716,12 +733,25 @@ def main(argv=None) -> int:
         default=4,
         help="distinct senders on one input port that mark it as a core link (default 4)",
     )
+    ap.add_argument(
+        "--agent-vlan",
+        action="append",
+        default=[],
+        metavar="PREFIX=TAG",
+        help="as the improved handler: the VLAN tag for agents whose address starts PREFIX (repeatable)",
+    )
     ap.add_argument("--top", type=int, default=25)
     ap.add_argument("--json", action="store_true")
     a = ap.parse_args(argv)
 
     table = MacTable(load_macs(a.macs, a.api_key), a.infraid)
-    audit = Audit(table, a.core_threshold)
+    agent_vlans = []
+    for m in a.agent_vlan:
+        prefix, _, tag = m.partition("=")
+        if not prefix or not tag.isdigit():
+            ap.error(f"--agent-vlan wants PREFIX=TAG, got {m!r}")
+        agent_vlans.append((prefix, tag))
+    audit = Audit(table, a.core_threshold, agent_vlans)
     fh = sys.stdin if a.lines == "-" else open(a.lines, errors="replace")
     for line in fh:
         audit.feed(line)
