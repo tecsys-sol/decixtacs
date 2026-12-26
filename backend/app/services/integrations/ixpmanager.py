@@ -6,8 +6,8 @@
 * Route-server client state comes from the IXP Manager looking glass / birdseye API
   (``/api/protocols/bgp``) of each BIRD route server, including accepted/filtered prefix counts.
   Filter reasons are decoded from IXP Manager's large communities (``RS_ASN:1101:X``), and RPKI
-  state from ``RS_ASN:1000:X`` - the code table below follows IXP Manager's default route-server
-  template; override it via ``options.filter_codes`` if you run a modified template.
+  state from ``RS_ASN:1000:X`` - the code table below follows IXP Manager's route-server template
+  (``IXP_LC_FILTERED_*`` in its generated BIRD config).
 """
 
 from __future__ import annotations
@@ -26,6 +26,9 @@ from app.services import metrics
 
 log = logging.getLogger(__name__)
 
+# IXP Manager's route-server template: RS_ASN:1101:X marks why a route was filtered. As defined
+# in its generated BIRD config (IXP_LC_FILTERED_*); a looking glass that labels these differently
+# is wrong, not the route server.
 FILTER_CODES = {
     1: "prefix length too long",
     2: "prefix length too short",
@@ -35,14 +38,16 @@ FILTER_CODES = {
     6: "AS path too short",
     7: "first AS != peer AS",
     8: "next hop != peer IP",
-    9: "IRR: prefix not in origin AS set",
-    10: "IRR: origin AS not in AS-SET",
-    11: "RPKI unknown",
-    12: "RPKI invalid",
-    13: "transit-free ASN in path",
-    14: "too many communities",
+    9: "IRR: prefix not in the member's AS-SET",
+    10: "IRR: origin AS not in the member's AS-SET",
+    11: "IRR: prefix not registered for its origin AS",
+    12: "RPKI unknown",
+    13: "RPKI invalid",
+    14: "transit-free ASN in path",
+    15: "too many communities",
 }
-IRR_CODES = {9, 10}
+IRR_CODES = {9, 10, 11}
+RPKI_INVALID = 13
 RPKI_CODES = {1: "valid", 2: "unknown", 3: "not_checked"}
 
 
@@ -216,7 +221,7 @@ def _decode_communities(route: dict, rs_asn: int | None) -> tuple[set[int], str 
             reasons.add(lc[2])
         elif lc[1] == 1000:
             rpki = RPKI_CODES.get(lc[2], rpki)
-    if 12 in reasons:
+    if RPKI_INVALID in reasons:
         rpki = "invalid"
     return reasons, rpki
 

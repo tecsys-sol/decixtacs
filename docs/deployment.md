@@ -437,8 +437,14 @@ command again after changing a variable rotates the stored token (audited as
 Results: devices/sites/racks/links and mirrored IPAM objects (`GET /external-objects`), IXP members
 (`GET /ixp/members`) and route-server sessions with accepted/filtered prefixes and IRR/RPKI filter
 reasons (`GET /ixp/route-server-clients?only_problems=true`). Filter reasons are decoded from the
-large communities of IXP Manager's standard route-server template (`options.filter_codes`
-overrides the mapping for modified templates).
+large communities of IXP Manager's route-server template (`RS_ASN:1101:X`): 9, 10 and 11 count as
+IRR filtered (prefix not in the AS-SET, origin AS not in the AS-SET, prefix not registered for its
+origin), 13 as RPKI invalid (12 is RPKI unknown).
+
+A looking glass with its own reject-reason table (e.g. Alice-LG's `[rejection_reasons]`, whose
+sample config uses another IXP's numbering) must use the same numbers, or it mislabels routes -
+the sample's "next-hop is not the same as the peer" for code 10 is IXP Manager's
+origin-AS-not-in-AS-SET.
 
 ### IXP traffic graphs (including P2P)
 

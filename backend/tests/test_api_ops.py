@@ -212,8 +212,8 @@ def test_ixpmanager_and_birdseye(admin):
             json={
                 "routes": [
                     {"bgp": {"large_communities": [[65000, 1101, 9]]}},
-                    {"bgp": {"large_communities": [[65000, 1101, 12]]}},
-                    {"bgp": {"large_communities": [[65000, 1000, 1]]}},
+                    {"bgp": {"large_communities": [[65000, 1101, 13]]}},  # RPKI invalid
+                    {"bgp": {"large_communities": [[65000, 1101, 12]]}},  # RPKI unknown, not invalid
                 ]
             },
         )

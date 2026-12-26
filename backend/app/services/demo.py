@@ -1136,7 +1136,7 @@ def seed_demo(db: Session, tenant: Tenant, *, force: bool = False, seed: int = 4
         def filtered_routes(self, protocol: str) -> list[dict]:
             k = int(protocol[3:7]) - 1
             n = [0, 3, 0, 12, 0, 0, 1, 0][k]
-            codes = [[RS_ASN, 1101, 9], [RS_ASN, 1101, 12], [RS_ASN, 1101, 3]]
+            codes = [[RS_ASN, 1101, 9], [RS_ASN, 1101, 13], [RS_ASN, 1101, 3]]
             return [{"bgp": {"large_communities": [codes[j % len(codes)]]}} for j in range(n)]
 
     ixp_int = Integration(
