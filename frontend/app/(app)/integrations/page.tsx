@@ -52,9 +52,10 @@ const KINDS: { value: IntegrationKind; label: string; description: string; place
   {
     value: "birdseye",
     label: "Birdseye",
-    description: "Route-server session state, accepted/filtered prefixes, IRR and RPKI.",
-    placeholder: "https://rs1.example.net/api",
-    options: '{\n  "route_servers": []\n}',
+    description:
+      "One per route server and address family. Base URL = the router's API URL in IXP Manager (Routers); no token needed. name = the route server's name, rs_asn = the route servers' ASN (needed to find filtered prefixes).",
+    placeholder: "https://rs1-ipv4.example.net/api",
+    options: '{\n  "name": "rs1-ipv4",\n  "rs_asn": 65000\n}',
   },
 ];
 
