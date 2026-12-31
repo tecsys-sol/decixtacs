@@ -429,10 +429,24 @@ command again after changing a variable rotates the stored token (audited as
 // member and P2P graphs; a read-only user is enough for members and exchange-wide graphs)
 {"kind": "ixpmanager", "name": "ixpm", "base_url": "https://portal.example-ix.net", "token": "<api key>"}
 
-// birdseye (BIRD route server looking glass API) - one integration per route server / AFI
-{"kind": "birdseye", "name": "rs1-v4", "base_url": "https://rs1-v4.lg.example-ix.net",
- "options": {"name": "rs1-v4", "rs_asn": 65000, "filter_reasons": true}}
+// birdseye (BIRD route server looking glass API) - one integration per route server / AFI.
+// base_url: the router's "API URL" in IXP Manager (IXP Manager -> Routers); a trailing /api is fine.
+// rs_asn: the route servers' ASN - needed to find filtered routes (see below)
+{"kind": "birdseye", "name": "rs1-v4", "base_url": "https://rs1-v4.lg.example-ix.net/api",
+ "options": {"name": "rs1-v4", "rs_asn": 65000}}
 ```
+
+IXP Manager's route-server template does not reject filtered routes: it accepts them into the
+client's table (`t_<vli>_as<asn>`), tags them `RS_ASN:1101:X` and does not export them, so BIRD's
+own "filtered" count stays 0. The sync therefore asks birdseye for the routes carrying
+`RS_ASN:1101:*` (`/api/routes/lc-zwild/protocol/<protocol>/<rs_asn>/1101`) and counts those as
+filtered; without `rs_asn` filtered routes cannot be found.
+
+With an IXP Manager **superuser** key the IXP Manager sync also reads the provisioning API
+(`provisioner/switch/list.json`, `provisioner/switch/switch-id/{id}.json`,
+`provisioner/layer2interfaces/switch/{id}.json`) to learn each member's switch, port names and LAG.
+The SNMP community in the switch details is dropped, never stored. A read-only key just leaves the
+port names out (*port lookup: forbidden* in the sync detail).
 
 Results: devices/sites/racks/links and mirrored IPAM objects (`GET /external-objects`), IXP members
 (`GET /ixp/members`) and route-server sessions with accepted/filtered prefixes and IRR/RPKI filter
@@ -445,6 +459,28 @@ A looking glass with its own reject-reason table (e.g. Alice-LG's `[rejection_re
 sample config uses another IXP's numbering) must use the same numbers, or it mislabels routes -
 the sample's "next-hop is not the same as the peer" for code 10 is IXP Manager's
 origin-AS-not-in-AS-SET.
+
+### IXP tools (troubleshooting for staff)
+
+**Integrations → IXP tools** (`/ixp-tools`, permission `devices:read`) has four tools:
+
+| Tool | What it does | API |
+|---|---|---|
+| **Prefix filtering** | every route the route servers filter for a member, with IXP Manager's reason, a live IRR check (is the origin AS in the AS-SET *now*, is there a route object *now*) and RPKI check (RIPEstat), a verdict per route (*member must fix* or *our side: IXP Manager's IRR data is stale*), the steps (`php artisan irrdb:update-asn-db / update-prefix-db`, reconfigure, `birdc reload in`), a ready-to-send message to the member and the `birdc` / `bgpq4` commands | `GET /api/v1/ixp/tools/prefix-diagnosis?asn=` |
+| **Customer P2P** | why one member's P2P graphs are off: port counters (MRTG) against sFlow per direction - *in* is sampled on the member's own ports, *out* on the senders' ports - with the verdict (no sFlow, partly sampled, over-counting, no MAC) and the Junos commands for its ports | `GET /api/v1/ixp/tools/p2p-diagnosis?asn=&period=` |
+| **P2P accuracy plan** | the same measurement for every member port, grouped by switch and ranked by the traffic sFlow misses, with the per-switch Junos commands, the MACs to add in IXP Manager and the collector checks. Runs in the worker (minutes on a large exchange); the last result is kept | `POST` / `GET /api/v1/ixp/tools/p2p-accuracy-plan?period=` |
+| **Onboarding check** | a new member end to end: port status in IXP Manager, IPs, MAC (and whether sFlow can attribute it), traffic on the port, sFlow, route-server sessions and filtered prefixes, AS-SET in the IRR, IX addresses in PeeringDB, and the switch commands to check link, optics, LACP, MAC and LLDP | `GET /api/v1/ixp/tools/onboarding?asn=` |
+
+Port names in the commands need the superuser key (provisioning API, above); the prefix tool needs a
+birdseye integration with `rs_asn` per route server. Live lookups go out from the API container:
+
+| Setting | Default | |
+|---|---|---|
+| `NOM_IXP_TOOLS_EXTERNAL_LOOKUPS` | `true` | `false` turns off IRR, RPKI and PeeringDB lookups (the tools still work, without the live checks) |
+| `NOM_IRR_WHOIS_HOST` | `whois.radb.net` | IRRd queried over TCP/43 - use the server IXP Manager's `bgpq3/4` uses |
+| `NOM_IRR_SOURCES` | `RADB,RIPE,APNIC,ARIN,AFRINIC,LACNIC,ALTDB,NTTCOM,LEVEL3,IDNIC,JPIRR` | sources, as in IXP Manager's IRRDB config |
+| `NOM_RPKI_LOOKUP_URL` | RIPEstat `rpki-validation` | HTTPS |
+| `NOM_PEERINGDB_URL` | `https://www.peeringdb.com/api` | HTTPS |
 
 ### IXP traffic graphs (including P2P)
 

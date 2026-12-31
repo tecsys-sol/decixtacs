@@ -62,17 +62,37 @@ class IxpManagerClient:
         r.raise_for_status()
         return r.json()
 
-    def configured_macs(self) -> dict:
-        """{infrastructure id: {vlan tag: {mac: vlan interface id}}} - superuser API key only.
-
-        IXP Manager 7.x serves its superuser API under /admin/api/v4; the old /api/v4 path for it
+    def _superuser_get(self, path: str) -> Any:
+        """IXP Manager 7.x serves its superuser API under /admin/api/v4; the old /api/v4 path for it
         exists only with UNSECURED_API_ACCESS (off by default), and 404s otherwise. Older releases
         have only /api/v4."""
-        r = self.http.get("/admin/api/v4/sflow-db-mapper/configured-macs")
+        r = self.http.get(f"/admin/api/v4/{path}")
         if r.status_code == 404:
-            r = self.http.get("/api/v4/sflow-db-mapper/configured-macs")
+            r = self.http.get(f"/api/v4/{path}")
         r.raise_for_status()
         return r.json()
+
+    def configured_macs(self) -> dict:
+        """{infrastructure id: {vlan tag: {mac: vlan interface id}}} - superuser API key only."""
+        return self._superuser_get("sflow-db-mapper/configured-macs")
+
+    def switches(self) -> list[dict]:
+        """[{id, name, infrastructure, active}] - the provisioner's switch list (superuser)."""
+        return (self._superuser_get("provisioner/switch/list.json") or {}).get("switches") or []
+
+    def switch_detail(self, switch_id: int) -> dict:
+        """Hostname, management/loopback address, model and OS of one switch (superuser). IXP Manager
+        includes the SNMP community; it is dropped here and never stored."""
+        sw = dict((self._superuser_get(f"provisioner/switch/switch-id/{switch_id}.json") or {}).get("switch") or {})
+        sw.pop("snmpcommunity", None)
+        return sw
+
+    def layer2interfaces(self, switch_id: int) -> list[dict]:
+        """Every member port on a switch as IXP Manager would provision it: interface names, LAG members,
+        port status, speed, and per VLAN the VLAN interface id, MAC addresses and IPs (superuser)."""
+        return (self._superuser_get(f"provisioner/layer2interfaces/switch/{switch_id}.json") or {}).get(
+            "layer2interfaces"
+        ) or []
 
     def graph(self, graph: str, params: dict) -> Any:
         r = self.http.get(f"/grapher/{graph}", params={"type": "json", **params})
@@ -80,19 +100,43 @@ class IxpManagerClient:
         return r.json()
 
 
+def _routes(data: Any) -> list[dict]:
+    routes = (data or {}).get("routes") if isinstance(data, dict) else None
+    if isinstance(routes, dict):  # some birdseye versions key routes by network
+        routes = list(routes.values())
+    return [r for r in routes or [] if isinstance(r, dict)]
+
+
 class BirdseyeClient:
+    """birdseye (the BIRD looking glass API IXP Manager uses). IXP Manager's router records hold its
+    URL with the ``/api`` suffix; both forms work here."""
+
     def __init__(self, base_url: str, timeout: float = 30):
-        self.http = httpx.Client(base_url=base_url.rstrip("/"), timeout=timeout)
+        base = base_url.rstrip("/")
+        base = base.removesuffix("/api")
+        self.http = httpx.Client(base_url=base, timeout=timeout)
 
     def bgp_protocols(self) -> dict:
         r = self.http.get("/api/protocols/bgp")
         r.raise_for_status()
         return r.json().get("protocols", {})
 
-    def filtered_routes(self, protocol: str) -> list[dict]:
+    def filtered_routes(self, protocol: str, rs_asn: int | None = None) -> list[dict]:
+        """Routes the route server filtered for ``protocol``.
+
+        IXP Manager's route-server template does not reject a filtered route at import: it accepts it
+        into the client's table tagged with ``RS_ASN:1101:<reason>`` and keeps it out of the export, so
+        the looking glass can show why. BIRD's own "filtered" count therefore stays 0 and birdseye has
+        no filtered-routes call - the tagged routes come from its large-community query. Without the
+        route server's ASN, fall back to birdwatcher's ``/routes/filtered`` (other templates)."""
+        if rs_asn:
+            r = self.http.get(f"/api/routes/lc-zwild/protocol/{protocol}/{int(rs_asn)}/1101")
+            if r.status_code != 404:
+                r.raise_for_status()
+                return _routes(r.json())
         r = self.http.get(f"/api/routes/filtered/{protocol}")
         r.raise_for_status()
-        return r.json().get("routes", [])
+        return _routes(r.json())
 
 
 def _mac(m: str) -> str:
@@ -128,12 +172,148 @@ def vlan_interface_ids(client: IxpManagerClient) -> tuple[dict[str, tuple[int, i
     return out, "ok"
 
 
+def _http_status(e: Exception) -> str:
+    if isinstance(e, httpx.HTTPStatusError):
+        code = e.response.status_code
+        if code in (401, 403):
+            return f"forbidden: HTTP {code} - switch and port details need the API key of an IXP Manager superuser"
+        return f"failed: HTTP {code}"
+    return f"failed: {e}"
+
+
+def port_inventory(client: IxpManagerClient, switch_ids: list[int]) -> tuple[dict, list[dict], str]:
+    """Switch details and every member virtual interface on them, from IXP Manager's provisioner API.
+
+    Returns ({switch id: details}, [virtual interface], status). A virtual interface is
+    {vi_id, switch_id, switch, description, lag (bundle name or None), interfaces: [{ifname, status,
+    shutdown, speed}], vlans: [{number, vlaninterfaceid, macs, ipv4, ipv6}]}."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    try:
+        listed = {int(s["id"]): s for s in client.switches() if s.get("id") is not None}
+    except (httpx.HTTPError, ValueError) as e:
+        return {}, [], _http_status(e)
+    ids = sorted(set(listed) | {int(i) for i in switch_ids if i is not None})
+
+    def one(sid: int):
+        try:
+            detail = client.switch_detail(sid)
+        except (httpx.HTTPError, ValueError):
+            detail = {}
+        try:
+            ports = client.layer2interfaces(sid)
+        except (httpx.HTTPError, ValueError) as e:
+            return sid, detail, None, _http_status(e)
+        return sid, detail, ports, None
+
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        results = list(ex.map(one, ids))
+    switches: dict[int, dict] = {}
+    vis: dict[int, dict] = {}
+    errors = []
+    for sid, detail, ports, err in results:
+        base = listed.get(sid, {})
+        switches[sid] = {
+            "id": sid,
+            "name": detail.get("name") or base.get("name"),
+            "infrastructure": base.get("infrastructure"),
+            "active": bool(base.get("active", detail.get("active", True))),
+            **{k: detail.get(k) for k in ("hostname", "ipv4addr", "loopback_ip", "model", "os", "osversion")},
+        }
+        if err:
+            errors.append(f"switch {sid}: {err}")
+            continue
+        for p in ports or []:
+            if p.get("type") != "edge" or p.get("virtualinterfaceid") is None:
+                continue
+            vi_id = int(p["virtualinterfaceid"])
+            vi = vis.setdefault(
+                vi_id,
+                {
+                    "vi_id": vi_id,
+                    "switch_id": sid,
+                    "switch": switches[sid]["name"],
+                    "description": p.get("description"),
+                    "lag": None,
+                    "interfaces": [],
+                    "vlans": [
+                        {
+                            "number": v.get("number"),
+                            "vlaninterfaceid": v.get("vlaninterfaceid"),
+                            "macs": [m for m in v.get("macaddresses") or [] if m],
+                            "ipv4": (v.get("ipaddresses") or {}).get("ipv4"),
+                            "ipv6": (v.get("ipaddresses") or {}).get("ipv6"),
+                        }
+                        for v in p.get("vlans") or []
+                    ],
+                },
+            )
+            if p.get("lagmaster"):
+                vi["lag"] = p.get("name")
+                vi["lag_status"] = p.get("status")
+                continue
+            vi["interfaces"].append(
+                {
+                    "ifname": p.get("name"),
+                    "status": p.get("status"),
+                    "shutdown": bool(p.get("shutdown")),
+                    "speed": p.get("speed"),
+                }
+            )
+    status = "ok" if not errors else ("; ".join(errors[:3]) if len(errors) < len(ids) else errors[0])
+    return switches, list(vis.values()), status
+
+
+def _attach_ports(conns: list[dict], vis: list[dict]) -> int:
+    """Join provisioner virtual interfaces to IX-F connections by their peering IPs (the IX-F export
+    carries no internal ids). Returns how many connections were matched."""
+    by_ip: dict[str, dict] = {}
+    for vi in vis:
+        for v in vi["vlans"]:
+            for fam in ("ipv4", "ipv6"):
+                if v.get(fam):
+                    by_ip[str(v[fam]).split("/")[0].lower()] = vi
+    matched = 0
+    for c in conns:
+        vi = next(
+            (
+                by_ip[str(v[fam]).split("/")[0].lower()]
+                for v in c.get("vlans") or []
+                for fam in ("ipv4", "ipv6")
+                if v.get(fam) and str(v[fam]).split("/")[0].lower() in by_ip
+            ),
+            None,
+        )
+        if vi is None:
+            continue
+        matched += 1
+        c["vi_id"], c["lag"] = vi["vi_id"], vi.get("lag")
+        c["switch_id"], c["switch"] = vi["switch_id"], vi["switch"]
+        c["interfaces"] = vi["interfaces"]
+        for v in c.get("vlans") or []:
+            ips = {str(v[f]).split("/")[0].lower() for f in ("ipv4", "ipv6") if v.get(f)}
+            pv = next(
+                (
+                    x
+                    for x in vi["vlans"]
+                    if ips & {str(x[f]).split("/")[0].lower() for f in ("ipv4", "ipv6") if x.get(f)}
+                ),
+                None,
+            )
+            if pv:
+                v["vlaninterfaceid"], v["macs"] = pv.get("vlaninterfaceid"), pv.get("macs") or []
+                v.setdefault("tag", pv.get("number"))
+    return matched
+
+
 def sync_members(db: Session, integration: Integration, client: IxpManagerClient | None = None) -> dict:
     client = client or IxpManagerClient(integration.base_url, decrypt_secret(integration.token_enc) or "")
     data = client.ixf_export()
     switches = {sw["id"]: sw.get("name") for ixp in data.get("ixp_list", []) for sw in ixp.get("switch", [])}
     vlans = {v["id"]: v.get("name") for ixp in data.get("ixp_list", []) for v in ixp.get("vlan", [])}
     by_mac, vli_status = vlan_interface_ids(client)
+    sw_info, vis, port_status = port_inventory(client, list(switches))
+    ports_matched = 0
     mapped = 0
     existing = {m.asn: m for m in db.scalars(select(IxpMember).where(IxpMember.tenant_id == integration.tenant_id))}
     n = 0
@@ -187,6 +367,7 @@ def sync_members(db: Session, integration: Integration, client: IxpManagerClient
                 if hit:
                     entry["tag"], entry["vli_id"] = hit[1], hit[2]
                     mapped += 1
+        ports_matched += _attach_ports(conns, vis)
         m.connections = conns
         n += 1
     integration.last_sync_at = utcnow()
@@ -195,12 +376,18 @@ def sync_members(db: Session, integration: Integration, client: IxpManagerClient
         "members": n,
         "vlan_interfaces": mapped,
         "vlan_interface_lookup": vli_status,
+        # switch ports (names, LAGs, MACs) from IXP Manager's provisioner API (superuser)
+        "port_lookup": port_status,
+        "ports_matched": ports_matched,
         # what the traffic graph pickers offer
         "fabric": [
             {
                 "id": ixp.get("ixp_id"),
                 "name": ixp.get("shortname") or ixp.get("name"),
-                "switches": [{"id": sw.get("id"), "name": sw.get("name")} for sw in ixp.get("switch", [])],
+                "switches": [
+                    {**sw_info.get(sw.get("id"), {}), "id": sw.get("id"), "name": sw.get("name")}
+                    for sw in ixp.get("switch", [])
+                ],
                 "vlans": [{"id": v.get("id"), "name": v.get("name")} for v in ixp.get("vlan", [])],
             }
             for ixp in data.get("ixp_list", [])
@@ -259,22 +446,34 @@ def sync_route_server(db: Session, integration: Integration, client: BirdseyeCli
         routes = p.get("routes") or {}
         c.asn = asn
         c.state = str(p.get("state") or p.get("bgp_state") or "unknown")
-        c.prefixes_accepted = int(routes.get("imported") or 0)
+        imported = int(routes.get("imported") or 0)
+        c.prefixes_accepted = imported
         c.prefixes_filtered = int(routes.get("filtered") or 0)
         c.prefixes_exported = int(routes.get("exported") or 0)
         c.since = p.get("state_changed")
-        if opts.get("filter_reasons") and c.prefixes_filtered:
-            irr = rpki_inv = 0
+        rs_asn = opts.get("rs_asn")
+        # IXP Manager's template keeps filtered routes in the client table (tagged RS_ASN:1101:x), so
+        # BIRD counts them as imported and "filtered" stays 0: ask for the tagged routes whenever the
+        # session imported anything.
+        wants = opts.get("filter_reasons", bool(rs_asn))
+        if wants and (c.prefixes_filtered or (rs_asn and imported)):
+            irr = rpki_inv = tagged = 0
             rpki: dict[str, int] = {}
             try:
-                for route in client.filtered_routes(pname):
-                    reasons, state = _decode_communities(route, opts.get("rs_asn"))
+                for route in client.filtered_routes(pname, rs_asn):
+                    reasons, state = _decode_communities(route, rs_asn)
+                    if not reasons:
+                        continue
+                    tagged += 1
                     irr += bool(reasons & IRR_CODES)
                     rpki_inv += state == "invalid"
                     if state:
                         rpki[state] = rpki.get(state, 0) + 1
             except httpx.HTTPError:
                 log.warning("could not fetch filtered routes for %s", pname, exc_info=True)
+            if rs_asn and tagged and not c.prefixes_filtered:
+                c.prefixes_filtered = tagged
+                c.prefixes_accepted = max(imported - tagged, 0)
             c.irr_filtered, c.rpki_invalid, c.rpki_status = irr, rpki_inv, rpki
             c.irr_status = "filtered" if irr else "ok"
         elif not c.prefixes_filtered:

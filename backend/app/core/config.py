@@ -93,6 +93,13 @@ class Settings(BaseSettings):
     netbox_sync_minutes: int = 15
     ixpmanager_url: str = ""
     ixpmanager_api_key: str = ""
+    # IXP tools: live lookups behind the prefix-filter and onboarding diagnosis. Off = only what the
+    # route servers and IXP Manager report (for networks without outbound whois/HTTPS).
+    ixp_tools_external_lookups: bool = True
+    irr_whois_host: str = "whois.radb.net"  # IRRd: answers !i (AS-SET expansion) and !g/!6 (route objects)
+    irr_sources: str = "RADB,RIPE,APNIC,ARIN,AFRINIC,LACNIC,ALTDB,NTTCOM,LEVEL3,IDNIC,JPIRR"
+    rpki_lookup_url: str = "https://stat.ripe.net/data/rpki-validation/data.json"
+    peeringdb_url: str = "https://www.peeringdb.com/api"
 
     # Retention (days)
     retention_command_logs_days: int = 365

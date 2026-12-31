@@ -46,6 +46,39 @@ class FakeIxpm:
             ],
         }
 
+    def switches(self) -> list[dict]:
+        return [{"id": 7, "name": "bom-sw1", "infrastructure": 1, "active": True}]
+
+    def switch_detail(self, switch_id: int) -> dict:
+        return {"id": switch_id, "name": "bom-sw1", "hostname": "bom-sw1.example", "ipv4addr": "192.0.2.7"}
+
+    def layer2interfaces(self, switch_id: int) -> list[dict]:
+        # Cloudflare on a 2-port LAG, the others on single ports
+        out = []
+        for k, (_asn, name) in enumerate(PEERS, 1):
+            base = {
+                "type": "edge",
+                "description": name,
+                "virtualinterfaceid": 40 + k,
+                "vlans": [
+                    {
+                        "number": 100,
+                        "vlaninterfaceid": 500 + k,
+                        "macaddresses": [f"02:00:00:00:00:{k:02x}"],
+                        "ipaddresses": {"ipv4": f"185.1.0.{k}"},
+                    }
+                ],
+            }
+            if k == 1:
+                out.append({**base, "lagmaster": True, "name": "ae1", "status": "connected"})
+                out += [
+                    {**base, "lagmaster": False, "name": f"et-0/0/{j}", "status": "connected", "speed": 100000}
+                    for j in (0, 1)
+                ]
+            else:
+                out.append({**base, "name": f"et-0/0/{k + 1}", "status": "connected", "speed": 100000})
+        return out
+
     def configured_macs(self) -> dict:
         if self.macs_status:
             req = httpx.Request("GET", "http://x/api/v4/sflow-db-mapper/configured-macs")
@@ -77,10 +110,29 @@ def test_sync_maps_members_to_vlan_interfaces(db, tenant):
         {
             "id": 1,
             "name": "DE-CIX Mumbai",
-            "switches": [{"id": 7, "name": "bom-sw1"}],
+            "switches": [
+                {
+                    "id": 7,
+                    "name": "bom-sw1",
+                    "infrastructure": 1,
+                    "active": True,
+                    "hostname": "bom-sw1.example",
+                    "ipv4addr": "192.0.2.7",
+                    "loopback_ip": None,
+                    "model": None,
+                    "os": None,
+                    "osversion": None,
+                }
+            ],
             "vlans": [{"id": 2, "name": "Peering LAN"}],
         }
     ]
+    # switch ports from the provisioner API, joined to members by peering IP
+    assert i.last_sync_detail["port_lookup"] == "ok" and i.last_sync_detail["ports_matched"] == 3
+    c = cf.connections[0]
+    assert (c["vi_id"], c["lag"], c["switch"]) == (41, "ae1", "bom-sw1")
+    assert [p["ifname"] for p in c["interfaces"]] == ["et-0/0/0", "et-0/0/1"]
+    assert v["vlaninterfaceid"] == 501 and v["macs"] == ["02:00:00:00:00:01"]
 
     j = _integration(db, tenant, name="ixpm2")
     ixpmanager.sync_members(db, j, client=FakeIxpm(macs_status=403))

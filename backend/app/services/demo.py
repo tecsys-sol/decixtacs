@@ -139,6 +139,90 @@ PEERS = [
 RS_ASN = 65000
 
 
+def demo_layer2interfaces(switch_id: int) -> list[dict]:
+    """Member ports as IXP Manager's provisioner API lists them, for the demo exchange."""
+    out = []
+    for k, (asn, name, _) in enumerate(PEERS):
+        if 1 + k % 2 != switch_id:
+            continue
+        vlan = {
+            "number": 100,
+            "vlaninterfaceid": 100 + k,
+            "macaddresses": [] if k == len(PEERS) - 1 else [f"02:00:00:00:{k:02x}:01"],
+            "ipaddresses": {"ipv4": f"185.1.1.{10 + k}", "ipv6": f"2001:7f8:1::{asn:x}:1"},
+        }
+        base = {"type": "edge", "description": name, "dot1q": False, "virtualinterfaceid": 10 + k, "vlans": [vlan]}
+        if k in (0, 4):  # two members on 2x100G LAGs
+            out.append({**base, "lagframing": True, "lagmaster": True, "name": f"ae{k + 10}", "status": "connected"})
+            for j in range(2):
+                out.append(
+                    {
+                        **base,
+                        "lagframing": True,
+                        "lagmaster": False,
+                        "name": f"et-{k}/0/{j}",
+                        "status": "connected",
+                        "shutdown": False,
+                        "speed": 100000,
+                    }
+                )
+        else:
+            status = "quarantine" if k == len(PEERS) - 1 else "connected"
+            out.append(
+                {
+                    **base,
+                    "lagframing": False,
+                    "name": f"et-{k}/0/0",
+                    "status": status,
+                    "shutdown": False,
+                    "speed": 100000,
+                }
+            )
+    return out
+
+
+DEMO_FILTERED = {
+    # protocol index -> [(prefix, origin AS path tail, reason codes)]
+    1: [("198.51.100.0/24", [64500], [10]), ("203.0.113.0/25", [], [1]), ("192.0.2.0/24", [], [3])],
+    3: [(f"100.{64 + j}.0.0/22", [64510 + j % 3], [9]) for j in range(8)]
+    + [
+        ("2.57.168.0/24", [], [13]),
+        ("45.12.0.0/23", [64999], [10]),
+        ("5.8.0.0/24", [], [8]),
+        ("31.13.64.0/18", [], [13]),
+    ],
+    6: [("157.240.0.0/24", [], [12])],
+}
+
+
+def demo_filtered_routes(protocol: str) -> list[dict]:
+    """Routes the demo route server tagged as filtered (IXP Manager's RS_ASN:1101:x), in birdseye's shape."""
+    try:
+        k = int(protocol[3:7]) - 1
+        asn = int(protocol.rsplit("as", 1)[1])
+    except (ValueError, IndexError):
+        return []
+    out = []
+    for prefix, tail, codes in DEMO_FILTERED.get(k, []):
+        path = [asn, *tail]
+        nh = f"185.1.1.{10 + k}" if 8 not in codes else f"185.1.1.{200 + k}"
+        out.append(
+            {
+                "network": prefix,
+                "gateway": f"185.1.1.{10 + k}",
+                "from_protocol": protocol,
+                "bgp": {
+                    "as_path": [str(a) for a in path],
+                    "next_hop": nh,
+                    # RPKI-invalid routes carry only the filter tag; others the RPKI info tag
+                    "large_communities": [[RS_ASN, 1101, c] for c in codes]
+                    + ([] if 13 in codes else [[RS_ASN, 1000, 2 if 12 in codes else 1]]),
+                },
+            }
+        )
+    return out
+
+
 class DemoExists(RuntimeError):
     pass
 
@@ -1112,7 +1196,28 @@ def seed_demo(db: Session, tenant: Tenant, *, force: bool = False, seed: int = 4
             }
 
         def configured_macs(self) -> dict:
-            return {"1": {"100": {f"02000000{k:02x}01": 100 + k for k in range(len(PEERS))}}}
+            # the last peer has no MAC in IXP Manager yet: its P2P graphs stay empty (the tools say why)
+            return {"1": {"100": {f"02000000{k:02x}01": 100 + k for k in range(len(PEERS) - 1)}}}
+
+        def switches(self) -> list[dict]:
+            return [
+                {"id": 1, "name": "7280r3-fra1-peer1", "infrastructure": 1, "active": True},
+                {"id": 2, "name": "7280r3-fra1-peer2", "infrastructure": 1, "active": True},
+            ]
+
+        def switch_detail(self, switch_id: int) -> dict:
+            return {
+                "id": switch_id,
+                "name": f"7280r3-fra1-peer{switch_id}",
+                "hostname": f"peer{switch_id}.fra1.demo.invalid",
+                "ipv4addr": f"192.0.2.{switch_id}",
+                "loopback_ip": f"192.0.2.{100 + switch_id}",
+                "model": "QFX10008",
+                "os": "JunOS",
+            }
+
+        def layer2interfaces(self, switch_id: int) -> list[dict]:
+            return demo_layer2interfaces(switch_id)
 
     class _Birdseye:
         def bgp_protocols(self) -> dict:
@@ -1133,11 +1238,8 @@ def seed_demo(db: Session, tenant: Tenant, *, force: bool = False, seed: int = 4
                 }
             return out
 
-        def filtered_routes(self, protocol: str) -> list[dict]:
-            k = int(protocol[3:7]) - 1
-            n = [0, 3, 0, 12, 0, 0, 1, 0][k]
-            codes = [[RS_ASN, 1101, 9], [RS_ASN, 1101, 13], [RS_ASN, 1101, 3]]
-            return [{"bgp": {"large_communities": [codes[j % len(codes)]]}} for j in range(n)]
+        def filtered_routes(self, protocol: str, rs_asn: int | None = None) -> list[dict]:
+            return demo_filtered_routes(protocol)
 
     ixp_int = Integration(
         tenant_id=tid,

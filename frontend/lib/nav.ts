@@ -1,5 +1,6 @@
 import {
   Activity,
+  Stethoscope,
   ArchiveRestore,
   Binary,
   Bell,
@@ -186,6 +187,13 @@ export const NAV: NavGroup[] = [
         icon: Network,
         permission: "devices:read",
         keywords: ["members", "route server", "rpki"],
+      },
+      {
+        title: "IXP tools",
+        href: "/ixp-tools",
+        icon: Stethoscope,
+        permission: "devices:read",
+        keywords: ["filtered prefixes", "irr", "p2p", "sflow", "onboarding", "troubleshoot"],
       },
       {
         title: "Integrations",

@@ -136,7 +136,10 @@ def run_integration_sync(db, integration: Integration) -> dict:
         db.rollback()
         integration = db.get(Integration, integration.id)
         integration.last_sync_at, integration.last_sync_status = utcnow(), "failed"
-        integration.last_sync_detail = {"error": str(exc)[:500]}
+        # keep what the last good sync learned (the IXP fabric behind the traffic graph pickers,
+        # VLAN interface lookups ...): one failed run must not blank pages that still work
+        previous = {k: v for k, v in (integration.last_sync_detail or {}).items() if k != "error"}
+        integration.last_sync_detail = {**previous, "error": str(exc)[:500]}
         metrics.SYNC_RUNS.labels(kind=integration.kind, status="failed").inc()
         emit_event(
             db,
@@ -308,3 +311,27 @@ def run_report_schedules() -> int:
             except OSError:
                 log.exception("report email failed for schedule %s", sch.id)
     return sent
+
+
+# measures every member port through IXP Manager's Grapher: minutes on a large exchange
+@celery_app.task(name="app.workers.tasks.run_p2p_accuracy_plan", soft_time_limit=1800, time_limit=1900)
+def run_p2p_accuracy_plan(tenant_id: str, period: str = "day") -> dict:
+    from app.services import ixp_tools
+
+    tid = uuid.UUID(tenant_id)
+    started = utcnow().isoformat()
+    with session() as db:
+        try:
+            result = ixp_tools.accuracy_plan(db, tid, period)
+            payload = {**result, "status": "failed" if result.get("error") else "done"}
+        except Exception as exc:  # noqa: BLE001 - recorded for the page, then re-raised for the worker log
+            db.rollback()
+            ixp_tools.store_plan(
+                db, tid, period, {"status": "failed", "period": period, "error": str(exc)[:500], "started_at": started}
+            )
+            db.commit()
+            raise
+        payload.update(started_at=started, finished_at=utcnow().isoformat())
+        ixp_tools.store_plan(db, tid, period, payload)
+        db.commit()
+    return {"status": payload["status"], "switches": len(payload.get("switches") or [])}

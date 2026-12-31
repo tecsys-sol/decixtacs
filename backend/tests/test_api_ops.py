@@ -191,6 +191,7 @@ def test_ixpmanager_and_birdseye(admin):
     )
     # a read-only API key: IXP Manager refuses the VLAN interface mapping (superuser only)
     respx.get(f"{ixp_url}/admin/api/v4/sflow-db-mapper/configured-macs").mock(return_value=httpx.Response(403))
+    respx.get(f"{ixp_url}/admin/api/v4/provisioner/switch/list.json").mock(return_value=httpx.Response(403))
     respx.get(f"{rs_url}/api/protocols/bgp").mock(
         return_value=httpx.Response(
             200,
@@ -206,7 +207,8 @@ def test_ixpmanager_and_birdseye(admin):
             },
         )
     )
-    respx.get(f"{rs_url}/api/routes/filtered/pb_0001_as13335").mock(
+    # IXP Manager's template tags filtered routes; birdseye returns them by large community
+    respx.get(f"{rs_url}/api/routes/lc-zwild/protocol/pb_0001_as13335/65000/1101").mock(
         return_value=httpx.Response(
             200,
             json={
