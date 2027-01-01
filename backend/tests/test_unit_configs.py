@@ -146,3 +146,18 @@ def test_nornir_collect_runs_without_inventory_plugins():
     for r in results.values():
         assert not r.ok
         assert "not registered" not in r.error and "DictInventory" not in r.error
+
+
+def test_scrapli_connection_plugins_are_registered():
+    """nornir_scrapli >= 2026.12.23 declares "scrapli" in nornir.plugins.capability_connections, which
+    Nornir's auto_register does not read: every scrapli backup failed with "not registered"."""
+    import pytest
+
+    pytest.importorskip("nornir_scrapli")
+    from nornir.core.plugins.connections import ConnectionPluginRegister
+
+    from app.services.backup.collector import register_connection_plugins
+
+    ConnectionPluginRegister.deregister_all()
+    register_connection_plugins(ConnectionPluginRegister)
+    assert {"scrapli", "netmiko"} <= set(ConnectionPluginRegister.available)

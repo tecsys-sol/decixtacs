@@ -132,6 +132,22 @@ class CollectResult:
 Collector = Callable[[list[CollectTarget]], list[CollectResult]]
 
 
+def register_connection_plugins(register) -> None:
+    """Register the scrapli / netmiko connection plugins (InitNornir would; we build Nornir by hand).
+
+    nornir_scrapli 2026.12.23 moved "scrapli" and "scrapli_cfg" into a new entry-point group,
+    ``nornir.plugins.capability_connections``, that Nornir 3.7's auto_register does not read - every
+    scrapli backup then failed with "plugin 'scrapli' is not registered". The plugin classes keep
+    the connection interface, so register both groups.
+    """
+    from importlib.metadata import entry_points
+
+    register.auto_register()
+    for ep in entry_points(group="nornir.plugins.capability_connections"):
+        if ep.name not in register.available:
+            register.register(ep.name, ep.load())
+
+
 def nornir_collect(targets: list[CollectTarget], workers: int = 50, timeout: int = 60) -> list[CollectResult]:
     """Collect configs from many devices in parallel with Nornir."""
     import time
@@ -143,7 +159,7 @@ def nornir_collect(targets: list[CollectTarget], workers: int = 50, timeout: int
     from nornir.core.task import Result, Task
     from nornir.plugins.runners import ThreadedRunner
 
-    ConnectionPluginRegister.auto_register()  # scrapli / netmiko plugins (normally done by InitNornir)
+    register_connection_plugins(ConnectionPluginRegister)
 
     hosts = Hosts()
     for t in targets:
