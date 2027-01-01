@@ -213,7 +213,8 @@ function RsTab({ asn, setAsn }: { asn: string; setAsn: (v: string) => void }) {
   const theme = useChartTheme();
   const charts = React.useMemo(() => {
     const top = [...list].sort((a, b) => (b.accepted ?? 0) + (b.filtered ?? 0) - ((a.accepted ?? 0) + (a.filtered ?? 0))).slice(0, 15);
-    const cats = top.map((c) => `AS${c.asn} ${c.afi}${c.member ? ` · ${c.member}` : ""}`);
+    // the route server (its handle carries the site and AFI) tells apart one member's many sessions
+    const cats = top.map((c) => `AS${c.asn} · ${c.route_server}`);
     // RPKI: routes per origin-validation state summed over sessions (or sessions per status string)
     const rpkiSums = new Map<string, number>();
     for (const c of list) {
@@ -252,7 +253,7 @@ function RsTab({ asn, setAsn }: { asn: string; setAsn: (v: string) => void }) {
         },
         theme,
       ),
-      rpki: donutOption({ items: rpki.map((r) => ({ ...r, color: tone(r.name) })), centerValue: compact(rpkiTotal), centerLabel: rpkiUnit }, theme),
+      rpki: donutOption({ items: rpki.map((r) => ({ ...r, color: tone(r.name) })), centerValue: compact(rpkiTotal), centerLabel: rpkiUnit === "routes" ? "filtered routes" : rpkiUnit }, theme),
       rpkiUnit,
       irr: donutOption({ items: irr.map((r) => ({ ...r, color: tone(r.name) })), centerValue: formatNumber(list.length), centerLabel: "sessions" }, theme),
     };
@@ -265,7 +266,15 @@ function RsTab({ asn, setAsn }: { asn: string; setAsn: (v: string) => void }) {
           <Chart option={charts.prefixes} height={Math.max(220, charts.n * 26 + 50)} ariaLabel="Accepted and filtered prefixes per session" />
         </ChartBody>
       </ChartCard>
-      <ChartCard title="RPKI" description={`Origin validation of received ${charts.rpkiUnit}`} delay={1}>
+      <ChartCard
+        title="RPKI"
+        description={
+          charts.rpkiUnit === "routes"
+            ? "RPKI state of the filtered routes (accepted routes are not fetched); not checked = not validated by the route server"
+            : "Origin validation per session"
+        }
+        delay={1}
+      >
         <ChartBody loading={q.isLoading} error={q.error} empty={!list.length} emptyTitle="No sessions" emptyIcon={RadioTower} emptyArt="network" height={260}>
           <Chart option={charts.rpki} height={260} ariaLabel="RPKI status breakdown" />
         </ChartBody>
