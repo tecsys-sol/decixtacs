@@ -436,6 +436,10 @@ command again after changing a variable rotates the stored token (audited as
  "options": {"name": "rs1-v4", "rs_asn": 65000}}
 ```
 
+To add every route server at once from IXP Manager's `routers` table, with a check that each birdseye
+answers and carries the address family its row says, use `tools/ixp/birdseye-integrations.py` (see its
+header; dry run by default).
+
 IXP Manager's route-server template does not reject filtered routes: it accepts them into the
 client's table (`t_<vli>_as<asn>`), tags them `RS_ASN:1101:X` and does not export them, so BIRD's
 own "filtered" count stays 0. The sync therefore asks birdseye for the routes carrying
