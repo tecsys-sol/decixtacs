@@ -393,9 +393,18 @@ def sync_members(db: Session, integration: Integration, client: IxpManagerClient
             for ixp in data.get("ixp_list", [])
         ],
     }
+    from app.services.integrations.ixpm_routers import discover_route_servers
+
+    result: dict[str, Any] = {"members": n, "vlan_interfaces": mapped}
+    rs = discover_route_servers(db, integration)
+    if rs is not None:
+        new_ids = rs.pop("new_ids", [])
+        integration.last_sync_detail = {**integration.last_sync_detail, "route_servers": rs}
+        if new_ids:
+            result["new_route_server_integrations"] = new_ids
     metrics.SYNC_RUNS.labels(kind="ixpmanager", status="success").inc()
     db.flush()
-    return {"members": n, "vlan_interfaces": mapped}
+    return result
 
 
 def _decode_communities(route: dict, rs_asn: int | None) -> tuple[set[int], str | None]:
@@ -413,12 +422,32 @@ def _decode_communities(route: dict, rs_asn: int | None) -> tuple[set[int], str 
     return reasons, rpki
 
 
+def _check_afi(afi, protos: dict, url: str) -> None:
+    """A router's API URL pointing at the other address family's BIRD (IPv6 router, IPv4 daemon) would
+    record every session a second time under the wrong name: refuse it with the reason."""
+    if afi not in (4, 6):
+        return
+    addrs = [p.get("neighbor_address") or "" for p in protos.values() if p.get("neighbor_address")]
+    v6 = sum(1 for a in addrs if ":" in a)
+    if addrs and afi == 6 and v6 == 0:
+        raise ValueError(
+            f"{url} has only IPv4 sessions but the router is IPv6 in IXP Manager: wrong API URL "
+            "(IPv6 BIRD usually listens on another port) - correct it in IXP Manager (Routers)"
+        )
+    if addrs and afi == 4 and v6 == len(addrs):
+        raise ValueError(
+            f"{url} has only IPv6 sessions but the router is IPv4 in IXP Manager: wrong API URL - correct it "
+            "in IXP Manager (Routers)"
+        )
+
+
 def sync_route_server(db: Session, integration: Integration, client: BirdseyeClient | None = None) -> dict:
     """``integration.kind == 'birdseye'``; ``options``: {"name": "rs1-v4", "rs_asn": 65000, "filter_reasons": true}."""
     opts = integration.options or {}
     rs_name = opts.get("name") or integration.name
     client = client or BirdseyeClient(integration.base_url)
     protos = client.bgp_protocols()
+    _check_afi(opts.get("afi"), protos, integration.base_url)
     existing = {
         c.protocol_name: c
         for c in db.scalars(

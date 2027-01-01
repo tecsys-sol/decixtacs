@@ -28,6 +28,7 @@ dependencies = [
   "python-multipart>=0.0.9",
   "jinja2>=3.1",
   "pyyaml>=6.0",
+  "pymysql>=1.1",  # route-server discovery from IXP Manager's database (NOM_IXPM_DB_URL)
 ]
 
 [project.optional-dependencies]

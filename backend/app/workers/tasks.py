@@ -126,7 +126,14 @@ def run_integration_sync(db, integration: Integration) -> dict:
             metrics.safe_refresh_device_gauge(db)
             return stats
         if integration.kind == "ixpmanager":
-            return ixpmanager.sync_members(db, integration)
+            stats = ixpmanager.sync_members(db, integration)
+            # route servers discovered in IXP Manager's routers table: sync them now, not at the next run
+            new_ids = stats.get("new_route_server_integrations") or []
+            if new_ids:
+                db.commit()
+                for i in new_ids:
+                    sync_integration.delay(i)
+            return stats
         if integration.kind == "birdseye":
             return ixpmanager.sync_route_server(db, integration)
         raise ValueError(f"unknown integration kind {integration.kind}")

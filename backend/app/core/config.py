@@ -100,6 +100,9 @@ class Settings(BaseSettings):
     irr_sources: str = "RADB,RIPE,APNIC,ARIN,AFRINIC,LACNIC,ALTDB,NTTCOM,LEVEL3,IDNIC,JPIRR"
     rpki_lookup_url: str = "https://stat.ripe.net/data/rpki-validation/data.json"
     peeringdb_url: str = "https://www.peeringdb.com/api"
+    # IXP Manager's database, read-only, for route-server discovery (its API lists no routers), e.g.
+    # mysql+pymysql://portal_ro:<password>@172.31.15.237/ixpmanager - only routers and vlan are read
+    ixpm_db_url: str | None = None
 
     # Retention (days)
     retention_command_logs_days: int = 365

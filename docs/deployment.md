@@ -436,7 +436,25 @@ command again after changing a variable rotates the stored token (audited as
  "options": {"name": "rs1-v4", "rs_asn": 65000}}
 ```
 
-To add every route server at once from IXP Manager's `routers` table, with a check that each birdseye
+**Route-server discovery.** Set `NOM_IXPM_DB_URL` (in `.env`, e.g.
+`mysql+pymysql://portal_ro:<password>@<ixp db host>/ixpmanager`; URL-encode special characters in the
+password) and the IXP Manager sync reads IXP Manager's `routers` table - its API lists no routers -
+and keeps one birdseye integration per route server: created with `{"name": <handle>, "rs_asn": <asn>,
+"afi": 4|6}` and synced straight away, updated when the URL or ASN changes in IXP Manager, disabled
+(not deleted) when the router goes. Integrations added by hand (same name or URL) are left alone. Two
+routers with the same URL are reported and only the first is added, and a birdseye sync whose
+sessions are of the other address family than the router fails with the reason - both catch an IPv6
+router pointing at the IPv4 daemon. The outcome is under `route_servers` in the IXP Manager
+integration's sync detail; `"discover_route_servers": false` in its options turns discovery off.
+The MySQL account needs only `SELECT` on `routers` and `vlan`, from the portal host:
+
+```sql
+CREATE USER 'portal_ro'@'<portal host IP>' IDENTIFIED BY '<password>';
+GRANT SELECT ON ixpmanager.routers TO 'portal_ro'@'<portal host IP>';
+GRANT SELECT ON ixpmanager.vlan TO 'portal_ro'@'<portal host IP>';
+```
+
+Without database access, to add every route server at once from IXP Manager's `routers` table, with a check that each birdseye
 answers and carries the address family its row says, use `tools/ixp/birdseye-integrations.py` (see its
 header; dry run by default).
 
